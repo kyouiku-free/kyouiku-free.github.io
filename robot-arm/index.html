@@ -584,6 +584,19 @@ body.wirebig .wirebox{position:fixed;inset:0;z-index:50;background:#fff;max-heig
 body.wirebig .wirebox .wirewrap{max-height:none;height:100%;overflow:auto;border:none;border-radius:0}
 body.wirebig .wirebox .wirewrap svg{width:max(100%,1200px);height:auto}
 body.wirebig .wirezoom{position:fixed;right:14px;top:12px;font-size:1rem}
+
+/* 配線図は、使える高さに収める（縦横比はそのまま、全体が見える） */
+[data-pane="wire"]:not([hidden]) .wirebox{align-self:stretch;height:100%;max-height:100%}
+[data-pane="wire"]:not([hidden]) .wirebox .wirewrap{height:100%;max-height:100%;overflow:hidden;box-sizing:border-box;display:flex;align-items:flex-start;justify-content:center}
+[data-pane="wire"]:not([hidden]) .wirebox .wirewrap svg{width:100%;height:100%;max-height:100%}
+@supports (height:100dvh){ body[data-main="wire"] .panecard{height:calc(100dvh - 132px)} }
+@media (max-width:980px){
+  [data-pane="wire"]:not([hidden]) .wirebox,[data-pane="wire"]:not([hidden]) .wirebox .wirewrap{height:auto;max-height:none}
+  [data-pane="wire"]:not([hidden]) .wirebox .wirewrap svg{height:auto}
+}
+body.wirebig [data-pane="wire"] .wirebox{height:auto;max-height:none}
+body.wirebig [data-pane="wire"] .wirebox .wirewrap{height:100%;max-height:none;overflow:auto;display:block;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y pinch-zoom}
+body.wirebig [data-pane="wire"] .wirebox .wirewrap svg{width:max(100%,1200px);height:auto;max-height:none}
 </style>
 </head>
 <body data-main="move">
