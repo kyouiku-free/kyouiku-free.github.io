@@ -812,6 +812,9 @@ body.wirebig [data-pane="wire"] .wirebox .wirewrap svg{width:max(100%,1200px);he
     <section class="tabpane" data-pane="set" hidden>
       <div class="keepbar"><button type="button" class="main flashbtn" id="flashSet">この設定を Arduino に残す</button>
         <span class="small muted">変えた数は、すぐに Arduino で試せる。でも電源を切ると元に戻る。残すときはこのボタン（プログラムごと入れ直す。約20秒）。</span></div>
+      <div class="keepbar" id="alignBar"><button type="button" class="main" id="alignBtn">本物のスティックの向きを合わせる</button>
+        <span class="small muted" id="alignMsg">スティックを横向きに付けたときなど、倒した向きと動きがちがうときに使う。Arduino をつないでから押す。</span>
+        <button type="button" id="alignReset">元の向きに戻す</button></div>
       <div class="tbl"><table>
         <thead><tr><th>サーボ</th><th>動いてよい範囲（度）</th><th>速さ（度/秒）</th><th>加速（度/秒/秒）</th><th>スティック</th><th>向きを逆</th><th>戻るで動かす</th><th>起動の角度</th></tr></thead>
         <tbody id="setBody"></tbody>
@@ -2638,6 +2641,15 @@ const N = 4;
 const NAMES = ['台座','根本','肘','ハサミ'];
 const JCOL = ['--j0','--j1','--j2','--j3'];
 const AXIS_NAMES = ['A0 左の左右','A1 左の上下','A2 右の左右','A3 右の上下'];
+// 本物のスティックの付け方。論理の軸（0=左の左右 1=左の上下 2=右の左右 3=右の上下）が、
+// どのピン（A0〜A3）に、どちらの向きで出るか。s=-1 は数が逆に増える。スティックを横向きに付けたときに使う
+const LOG_NAMES = ['左の左右','左の上下','右の左右','右の上下'];
+let stickMap = [{p:0,s:1},{p:1,s:1},{p:2,s:1},{p:3,s:1}];
+try { const m = JSON.parse(localStorage.getItem('armStickMap')||'null'); if (Array.isArray(m) && m.length===4 && m.every(o=>o && o.p>=0 && o.p<4 && (o.s===1||o.s===-1)) && new Set(m.map(o=>o.p)).size===4) stickMap = m; } catch(e){}
+const physOf = l => stickMap[l].p;
+const logOf = k => stickMap.findIndex(o=>o.p===k);
+const getLog = (arr, l) => stickMap[l].s > 0 ? arr[stickMap[l].p] : 1024 - arr[stickMap[l].p];
+function axisLabel(k){ const l = logOf(k); return `A${k} ${LOG_NAMES[l]}` + (stickMap[l].s < 0 ? '（付け方で逆）' : ''); }
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 // ===== 設定（スケッチの数と同じ） =====
@@ -2809,8 +2821,8 @@ async function connect(given){
     port = given || await navigator.serial.requestPort();
     await port.open({ baudRate: 115200 });
   } catch(e){
-    if (e && e.name === 'NotFoundError') return;   // 選ぶのをやめた
-    toast('つなげなかった：' + (e && e.message || e));
+    if (e && e.name === 'NotFoundError'){ $('#serialNote').textContent = '一覧で選ばなかった。一覧に Arduino が出なかったときは：USB ケーブルを挿しなおす（充電専用ケーブルは不可）。学校の Chromebook なら、管理者が USB の機能を止めているかもしれない（chrome://policy で「Serial」を探す）。'; return; }   // 選ぶのをやめた
+    toast('つなげなかった：' + (e && e.message || e)); log('— つなげなかった：'+(e && (e.name+' '+e.message) || e)+' —','sys');
     $('#serialNote').textContent = 'つなげなかった。Arduino IDE のシリアルモニタが開いていたら閉じる。ページが埋めこみ表示なら、ファイルを直接開く。';
     port = null; return;
   }
@@ -2910,7 +2922,7 @@ async function flashArduino(){
   if (!p){ try { p = await navigator.serial.requestPort(); } catch(e){ return; } }
   flashing = true; $$('.flashbtn').forEach(b=>b.disabled = true); $('#connect').disabled = true; offerFlash('');
   const sleep = ms => new Promise(r=>setTimeout(r,ms));
-  let rd = null, wr = null, alive = true, ok = false;
+  let rd = null, wr = null, alive = true, ok = false, step = '準備';
   try {
     await p.open({ baudRate: 115200 });
     rd = p.readable.getReader(); wr = p.writable.getWriter();
@@ -2922,41 +2934,63 @@ async function flashArduino(){
       return q.splice(0, n); };
     const cmd = async (bytes, n=0, ms=1500) => { await wr.write(new Uint8Array([...bytes, 0x20]));
       const r = await recv(n+2, ms); if (r[0] !== 0x14 || r[n+1] !== 0x10) throw new Error('Arduino の返事がおかしい'); return r.slice(1, n+1); };
-    // 1. リセットして、書きこみ係（ブートローダ）を呼び出す
-    note('書きこみ 1/4：Arduino をリセットしている…');
-    let synced = false;
-    for (let a=0; a<3 && !synced; a++){
+    const hex = arr => Array.from(arr.slice(0, 24), x=>x.toString(16).padStart(2,'0')).join(' ');
+    // 1. リセットして、書きこみ係（ブートローダ）を呼び出す（Arduino IDE の avrdude と同じ順番）
+    const reset = async () => {
       await p.setSignals({ dataTerminalReady:false, requestToSend:false }); await sleep(250);
-      await p.setSignals({ dataTerminalReady:true, requestToSend:true }); await sleep(60);
-      for (let k=0; k<8 && !synced; k++){
-        q.length = 0; await wr.write(new Uint8Array([0x30, 0x20])); await sleep(90);
-        const L = q.length; if (L >= 2 && q[L-2] === 0x14 && q[L-1] === 0x10) synced = true;
+      await p.setSignals({ dataTerminalReady:true, requestToSend:true }); await sleep(50);
+      q.length = 0;
+    };
+    const getSync = async () => {
+      for (let k=0; k<10; k++){
+        q.length = 0; await wr.write(new Uint8Array([0x30, 0x20]));
+        try { const r = await recv(2, 200); if (r[0] === 0x14 && r[1] === 0x10){
+          // 念のため、もう2回合図して、残りを捨てる
+          for (let j=0;j<2;j++){ await wr.write(new Uint8Array([0x30, 0x20])); await sleep(50); }
+          await sleep(50); q.length = 0; return true; }
+          log('— 合図の返事がちがう：'+hex(r)+' —', 'sys');
+        } catch(e){}
       }
+      return false;
+    };
+    const burn = async () => {
+      step = 'リセット'; note('書きこみ 1/4：Arduino をリセットしている…');
+      await reset();
+      step = '合図';
+      if (!await getSync()){ await reset(); if (!await getSync()) throw new Error('Arduino が書きこみの合図に答えない（UNO R3 か？ ほかのソフトが USB を使っていないか？）'); }
+      step = '基板の名前を読む';
+      const sig = await cmd([0x75], 3);
+      if (sig[0] !== 0x1E || sig[1] !== 0x95 || (sig[2] !== 0x0F && sig[2] !== 0x14)) throw new Error('この基板は UNO R3（ATmega328P）ではないらしい（'+hex(sig)+'）');
+      step = '書きこみの準備'; await cmd([0x50]);
+      // 2. 128バイトずつ書く
+      const pages = img.length/128;
+      for (let pg=0; pg<pages; pg++){
+        step = `書く ${pg+1}/${pages} ページ目`;
+        const w = pg*64; await cmd([0x55, w & 255, w >> 8]);
+        await cmd([0x64, 0x00, 0x80, 0x46, ...img.subarray(pg*128, pg*128+128)]);
+        if (pg % 8 === 0) note(`書きこみ 2/4：書いている… ${Math.round(pg/pages*100)}%`);
+      }
+      // 3. 読み返して、同じか確かめる
+      for (let pg=0; pg<pages; pg++){
+        step = `確かめる ${pg+1}/${pages} ページ目`;
+        const w = pg*64; await cmd([0x55, w & 255, w >> 8]);
+        const back = await cmd([0x74, 0x00, 0x80, 0x46], 128);
+        for (let k=0;k<128;k++) if (back[k] !== img[pg*128+k]) throw new Error('読み返したら中身がちがった（線がゆるい？）');
+        if (pg % 8 === 0) note(`書きこみ 3/4：確かめている… ${Math.round(pg/pages*100)}%`);
+      }
+    };
+    // うまくいかなければ、リセットからもう1回だけやり直す
+    try { await burn(); }
+    catch(e){
+      log('— 1回目の書きこみが止まった（'+step+'）：'+(e && e.message || e)+(q.length ? '　届いていたもの：'+hex(q) : '')+'　もう1回やる —', 'sys');
+      await burn();
     }
-    if (!synced) throw new Error('Arduino が書きこみの合図に答えない（UNO R3 か？ ほかのソフトが USB を使っていないか？）');
-    q.length = 0;
-    const sig = await cmd([0x75], 3);
-    if (sig[0] !== 0x1E || sig[1] !== 0x95 || (sig[2] !== 0x0F && sig[2] !== 0x14)) throw new Error('この基板は UNO R3（ATmega328P）ではないらしい');
-    await cmd([0x50]);
-    // 2. 128バイトずつ書く
-    const pages = img.length/128;
-    for (let pg=0; pg<pages; pg++){
-      const w = pg*64; await cmd([0x55, w & 255, w >> 8]);
-      await cmd([0x64, 0x00, 0x80, 0x46, ...img.subarray(pg*128, pg*128+128)]);
-      if (pg % 8 === 0) note(`書きこみ 2/4：書いている… ${Math.round(pg/pages*100)}%`);
-    }
-    // 3. 読み返して、同じか確かめる
-    for (let pg=0; pg<pages; pg++){
-      const w = pg*64; await cmd([0x55, w & 255, w >> 8]);
-      const back = await cmd([0x74, 0x00, 0x80, 0x46], 128);
-      for (let k=0;k<128;k++) if (back[k] !== img[pg*128+k]) throw new Error('読み返したら中身がちがった（線がゆるい？）');
-      if (pg % 8 === 0) note(`書きこみ 3/4：確かめている… ${Math.round(pg/pages*100)}%`);
-    }
+    step = 'おわり';
     await cmd([0x51]);
     ok = true;
   } catch(e){
-    note('書きこめなかった：' + (e && e.message || e) + '。Arduino は前のままか、途中まで。もう一度押せば、やり直せる。');
-    toast('書きこめなかった'); log('— 書きこみ失敗：'+(e && e.message || e)+' —', 'sys');
+    note('書きこめなかった（' + step + 'で止まった）：' + (e && e.message || e) + '。Arduino は前のままか、途中まで。もう一度押せば、やり直せる。');
+    toast('書きこめなかった'); log('— 書きこみ失敗（'+step+'）：'+(e && e.message || e)+' —', 'sys');
   } finally {
     alive = false;
     try { if (rd){ await rd.cancel(); rd.releaseLock(); } } catch(e){}
@@ -3153,6 +3187,7 @@ $('#bSave').onclick=()=>{ fromUiSave=true; send('M'); }; $('#bGo').onclick=()=>{
 // ===== 画面のスティック =====
 const pads = [{el:$('#padL'),x:0,y:1,info:$('#padLInfo'),map:$('#padLMap')},{el:$('#padR'),x:2,y:3,info:$('#padRInfo'),map:$('#padRMap')}];
 const web = [512,512,512,512]; let jTimer = null;
+function setLog(l, v){ const o = stickMap[l]; web[o.p] = o.s > 0 ? v : 1024 - v; }
 pads.forEach(pd=>{
   const el = pd.el;
   el.innerHTML = '<i class="ar l"></i><i class="ar r"></i><i class="ar u"></i><i class="ar d"></i><div class="well"><div class="dz"></div><div class="real"></div><div class="knob"></div></div>';
@@ -3163,11 +3198,11 @@ pads.forEach(pd=>{
     const r = el.getBoundingClientRect(); const R = r.width/2;
     let dx = (e.clientX - r.left - R)/R, dy = -(e.clientY - r.top - R)/R;
     dx = Math.max(-1,Math.min(1,dx)); dy = Math.max(-1,Math.min(1,dy));
-    web[pd.x] = Math.round(512 + dx*511); web[pd.y] = Math.round(512 + dy*511);
+    setLog(pd.x, Math.round(512 + dx*511)); setLog(pd.y, Math.round(512 + dy*511));
   };
   el.addEventListener('pointerdown', e=>{ humanTouch('pad'); on=true; el.setPointerCapture(e.pointerId); move(e); startJ(); });
   el.addEventListener('pointermove', e=>{ if(on) move(e); });
-  const up = ()=>{ if(!on) return; on=false; web[pd.x]=512; web[pd.y]=512; stopJ(); };
+  const up = ()=>{ if(!on) return; on=false; setLog(pd.x,512); setLog(pd.y,512); stopJ(); };
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
 });
 let padsOn = 0;
@@ -3175,22 +3210,23 @@ function startJ(){ padsOn++; if (jTimer) return; const f=()=>send('J '+web.join(
 function stopJ(){ padsOn = Math.max(0, padsOn-1); if (padsOn) return; clearInterval(jTimer); jTimer=null; send('J '+web.join(' ')); }
 function drawPads(){
   // スライダーの置き場所：その関節を動かすスティックの側（割り当てなしは J0,J1＝左、J2,J3＝右）
-  const side = cfg.axis.map((k,i)=> k===0||k===1 ? 'L' : k===2||k===3 ? 'R' : (i<2?'L':'R')).join('');
+  const side = cfg.axis.map((k,i)=> { const l = k>=0 ? logOf(k) : -1; return l===0||l===1 ? 'L' : l===2||l===3 ? 'R' : (i<2?'L':'R'); }).join('');
   if (drawPads.side !== side){ drawPads.side = side; sl.forEach((o,i)=>$('#joints'+side[i]).appendChild(o.row)); }
   pads.forEach(pd=>{
     const pos = v => 50 + (v-512)/511*50;
-    pd.knob.style.left = pos(web[pd.x])+'%'; pd.knob.style.top = (100-pos(web[pd.y]))+'%';
+    const wx = getLog(web,pd.x), wy = getLog(web,pd.y);
+    pd.knob.style.left = pos(wx)+'%'; pd.knob.style.top = (100-pos(wy))+'%';
     const dzp = cfg.dz/511*100; pd.dzEl.style.width = pd.dzEl.style.height = (dzp*1)+'%';
     pd.dzEl.style.left = pd.dzEl.style.top = (50-dzp/2)+'%';
     const j = state.joy;
-    if (real && j){ pd.realEl.style.left = pos(j[pd.x])+'%'; pd.realEl.style.top = (100-pos(j[pd.y]))+'%'; }
-    pd.info.textContent = `左右 ${web[pd.x]}　上下 ${web[pd.y]}` + (real && j ? `\n（本物 ${j[pd.x]} / ${j[pd.y]}）` : '');
-    const who = k => { const ii = cfg.axis.indexOf(k); return ii<0 ? 'なし' : `<span class="jt" style="--jc:var(${JCOL[ii]});margin:0 2px 0 0">J${ii}</span>${NAMES[ii]}`+(cfg.rev[ii]?'（逆）':''); };
+    if (real && j){ pd.realEl.style.left = pos(getLog(j,pd.x))+'%'; pd.realEl.style.top = (100-pos(getLog(j,pd.y)))+'%'; }
+    pd.info.textContent = `左右 ${wx}　上下 ${wy}` + (real && j ? `\n（本物 ${getLog(j,pd.x)} / ${getLog(j,pd.y)}）` : '');
+    const who = l => { const k = physOf(l), ii = cfg.axis.indexOf(k); return ii<0 ? 'なし' : `<span class="jt" style="--jc:var(${JCOL[ii]});margin:0 2px 0 0">J${ii}</span>${NAMES[ii]}`+((cfg.rev[ii] !== (stickMap[l].s<0))?'（逆）':''); };
     // 矢印の色＝その向きで動く関節の色。倒している向きの矢印だけ光る
-    const jc = k => { const ii = cfg.axis.indexOf(k); return ii<0 ? '' : `var(${JCOL[ii]})`; };
+    const jc = l => { const ii = cfg.axis.indexOf(physOf(l)); return ii<0 ? '' : `var(${JCOL[ii]})`; };
     const cx = jc(pd.x), cy = jc(pd.y);
     if (pd.el.dataset.c !== cx+cy){ pd.el.dataset.c = cx+cy; cx ? pd.el.style.setProperty('--ax',cx) : pd.el.style.removeProperty('--ax'); cy ? pd.el.style.setProperty('--ay',cy) : pd.el.style.removeProperty('--ay'); }
-    const tx = web[pd.x]-512, ty = web[pd.y]-512;
+    const tx = wx-512, ty = wy-512;
     pd.ar.l.classList.toggle('on', tx < -cfg.dz); pd.ar.r.classList.toggle('on', tx > cfg.dz);
     pd.ar.d.classList.toggle('on', ty < -cfg.dz); pd.ar.u.classList.toggle('on', ty > cfg.dz);
     const mh = `左右 → ${who(pd.x)}<br>上下 → ${who(pd.y)}`; if (pd.map.dataset.h !== mh){ pd.map.dataset.h = mh; pd.map.innerHTML = mh; }
@@ -3205,7 +3241,7 @@ for (let i=0;i<N;i++){
    <td><input type="number" data-k="min" data-i="${i}" min="0" max="180"> 〜 <input type="number" data-k="max" data-i="${i}" min="0" max="180"></td>
    <td><input type="range" data-k="speed" data-i="${i}" min="5" max="180" step="5"> <input type="number" data-k="speed" data-i="${i}" min="1" max="360"></td>
    <td><input type="range" data-k="accel" data-i="${i}" min="10" max="720" step="10"> <input type="number" data-k="accel" data-i="${i}" min="10" max="2000"></td>
-   <td><select data-k="axis" data-i="${i}">${[0,1,2,3].map(k=>`<option value="${k}">${AXIS_NAMES[k]}</option>`).join('')}<option value="-1">使わない</option></select></td>
+   <td><select data-k="axis" data-i="${i}">${[0,1,2,3].map(k=>`<option value="${k}">${axisLabel(k)}</option>`).join('')}<option value="-1">使わない</option></select></td>
    <td><input type="checkbox" data-k="rev" data-i="${i}"></td>
    <td><input type="checkbox" data-k="ret" data-i="${i}"></td>
    <td><input type="number" data-k="start" data-i="${i}" min="0" max="180" title="起動の角度は、書き込んだときだけ変わる"></td>`;
@@ -3536,6 +3572,55 @@ function stopPlayback(){
 function humanTouch(kind){ if (playing) stopPlayback(); if (kind!=='pad' && typeof progRunning!=='undefined' && progRunning){ progStop(); toast('人の操作で、プログラムを止めた'); } }
 $('#playBtn').onclick = play;
 $('#stopPlay').onclick = stopPlayback;
+
+
+// ===== 本物のスティックの向き合わせ =====
+// 4回たおしてもらい、どのピンがどちらへ動いたかを覚える。関節の割り当て（cfg.axis / cfg.rev）も、付け方に合わせて直す
+function applyStickMap(newMap){
+  for (let i=0;i<N;i++){
+    const k = cfg.axis[i]; if (k < 0) continue;
+    const l = logOf(k);                                  // 今まで、どの論理の軸で動いていたか
+    const revLog = cfg.rev[i] !== (stickMap[l].s < 0);   // 付け方を抜いた「逆」
+    cfg.axis[i] = newMap[l].p; cfg.rev[i] = revLog !== (newMap[l].s < 0);
+    send(`X ${i} ${cfg.axis[i]}`); send(`R ${i} ${cfg.rev[i]?1:0}`);
+  }
+  stickMap = newMap.map(o=>({p:o.p, s:o.s}));
+  try { localStorage.setItem('armStickMap', JSON.stringify(stickMap)); } catch(e){}
+  $$('#setBody select[data-k="axis"]').forEach(sel=>[...sel.options].forEach(o=>{ const k=+o.value; if (k>=0) o.textContent = axisLabel(k); }));
+  drawPads.side = null; syncAll();
+}
+let aligning = null;
+$('#alignBtn').onclick = ()=>{
+  const msg = t => { $('#alignMsg').textContent = t; };
+  if (aligning){ clearInterval(aligning); aligning = null; $('#alignBtn').textContent = '本物のスティックの向きを合わせる'; msg('やめた。向きは前のまま。'); return; }
+  if (!real || !state.joy){ msg('先に、右上の「Arduino を認識する」でつなぐ。'); toast('Arduino をつないでから'); return; }
+  const center = state.joy.slice();
+  const steps = ['左スティックを「右」へいっぱい倒して、そのまま', '左スティックを「上」（向こう側）へいっぱい倒して、そのまま',
+                 '右スティックを「右」へいっぱい倒して、そのまま', '右スティックを「上」（向こう側）へいっぱい倒して、そのまま'];
+  const got = []; let st = 0, held = 0, wantRelease = false;
+  $('#alignBtn').textContent = 'やめる';
+  msg(`1/4：${steps[0]}`);
+  aligning = setInterval(()=>{
+    const j = state.joy; if (!real || !j){ clearInterval(aligning); aligning = null; $('#alignBtn').textContent = '本物のスティックの向きを合わせる'; msg('Arduino が切れた。もう一度。'); return; }
+    const dev = j.map((v,k)=>v-center[k]);
+    if (wantRelease){ if (dev.every(x=>Math.abs(x) < 120)){ wantRelease = false; msg(`${st+1}/4：${steps[st]}`); } return; }
+    let k = 0; for (let q=1;q<4;q++) if (Math.abs(dev[q]) > Math.abs(dev[k])) k = q;
+    if (Math.abs(dev[k]) < 300){ held = 0; return; }
+    if (++held < 6) return;                     // 0.3秒たおしたまま
+    held = 0;
+    const side = st < 2 ? [0,1] : [2,3];
+    if (got.some(o=>o.p===k)){ msg(`そのピン（A${k}）はもう使った。${steps[st]}`); wantRelease = true; return; }
+    if (!side.includes(k) && !got.length) {}    // 配線が左右入れかわっていても、そのまま受け入れる
+    got.push({p:k, s: dev[k] > 0 ? 1 : -1});
+    st++; wantRelease = true;
+    if (st < 4){ msg('はなして（真ん中にもどす）'); return; }
+    clearInterval(aligning); aligning = null; $('#alignBtn').textContent = '本物のスティックの向きを合わせる';
+    applyStickMap(got);
+    msg('合わせた：' + got.map((o,l)=>`${LOG_NAMES[l]}＝A${o.p}${o.s<0?'（逆）':''}`).join('、') + '。電源を切っても残すなら「この設定を Arduino に残す」。');
+    toast('スティックの向きを合わせた');
+  }, 50);
+};
+$('#alignReset').onclick = ()=>{ applyStickMap([{p:0,s:1},{p:1,s:1},{p:2,s:1},{p:3,s:1}]); $('#alignMsg').textContent = '元の向き（A0＝左の左右、A1＝左の上下、A2＝右の左右、A3＝右の上下）に戻した。'; };
 
 // 本物のスティックが倒れたら再生を止める（スケッチもスティックを優先する）
 function physicalStickMoved(){
