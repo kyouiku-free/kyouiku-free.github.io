@@ -597,6 +597,23 @@ body.wirebig .wirezoom{position:fixed;right:14px;top:12px;font-size:1rem}
 body.wirebig [data-pane="wire"] .wirebox{height:auto;max-height:none}
 body.wirebig [data-pane="wire"] .wirebox .wirewrap{height:100%;max-height:none;overflow:auto;display:block;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y pinch-zoom}
 body.wirebig [data-pane="wire"] .wirebox .wirewrap svg{width:max(100%,1200px);height:auto;max-height:none}
+
+.wstep{display:flex;flex-direction:column;gap:6px;min-height:0;overflow:auto}
+.wstepHead{display:flex;align-items:center;gap:10px;color:var(--muted)}
+.wsDots{display:flex;gap:4px}.wsDots i{width:10px;height:10px;border-radius:50%;background:var(--line)}.wsDots i.done{background:#1faa3c}.wsDots i.now{background:var(--accent)}
+.wstep h3.wh{margin:2px 0 0;font-size:1.15rem}
+.wstep p{margin:0}
+.wsList{margin:2px 0;padding:0;list-style:none;display:grid;gap:4px}
+.wsList li{font-size:.95rem;display:block;padding:4px 8px;background:var(--soft);border-radius:6px;line-height:1.5}
+.wsList .sw{display:inline-block;vertical-align:middle;margin-right:6px}
+.wsTest{padding:8px 10px;border:2px solid var(--accent);border-radius:8px;display:grid;gap:6px}
+.wsTest button{min-height:40px;font-weight:700}
+.wsTest .ok{color:#178a33}
+.wsMeter{display:grid;gap:2px;font-size:.95rem}
+.wsNav{display:flex;justify-content:space-between;gap:8px;margin-top:auto;padding-top:4px}
+.wsNav button{min-height:44px;flex:1;font-weight:700}
+.wall{margin-top:12px}.wall summary{cursor:pointer;color:var(--accent);font-weight:700}
+[data-pane="wire"] .wiregrid{display:flex !important;flex-direction:column;min-height:0;overflow:auto}
 </style>
 </head>
 <body data-main="move">
@@ -722,9 +739,18 @@ body.wirebig [data-pane="wire"] .wirebox .wirewrap svg{width:max(100%,1200px);he
     </section>
 
     <section class="tabpane" data-pane="wire" hidden>
-      <p class="small muted" style="margin:0 0 8px">部品か、下の表の行にさわると、その線だけ光る（もう一度さわると元に戻る）。絵の線の色は見やすくするためのもの。実物は、<b>＋は赤、GND は黒か青</b>にそろえると、まちがえにくい。</p>
+      <p class="small muted" style="margin:0 0 8px"><b>1つずつつないで、1つずつ試す。</b>動かなくなったら、今のステップに原因がある。図は今つなぐ線だけ光る。</p>
       <div class="wirebox"><div class="wirewrap" id="wireBox"></div><button type="button" class="wirezoom" id="wireZoom">⤢ 大きく見る</button></div>
       <div class="wiregrid">
+        <div class="wstep" id="wstep">
+          <div class="wstepHead"><span class="mono small" id="wsNum"></span><div class="wsDots" id="wsDots"></div></div>
+          <h3 class="wh" id="wsTitle"></h3>
+          <p class="small" id="wsText"></p>
+          <ul class="wsList" id="wsList"></ul>
+          <div class="wsTest" id="wsTest"></div>
+          <div class="wsNav"><button type="button" id="wsPrev">← 前へ</button><button type="button" class="main" id="wsNext">次へ →</button></div>
+        </div>
+        <details class="wall"><summary>全部の線を1つの表で見る</summary>
         <div>
           <h3 class="wh">配線チェック <span id="wireCount" class="mono small muted"></span></h3>
           <div class="tbl"><table class="wiretbl" id="wireTbl"></table></div>
@@ -745,6 +771,7 @@ body.wirebig [data-pane="wire"] .wirebox .wirewrap svg{width:max(100%,1200px);he
           </ol>
           <div class="help" style="margin-top:10px"><h3>よくあるまちがい</h3><p>サーボの赤を Arduino の 5V につなぐ → Arduino がリセットをくり返す。GND を共通にしない → サーボがふるえる・動かない。コンデンサの向きが逆 → 熱くなる・破裂することがある。橙の線を「~」のないピンにつないでも大丈夫（Servo ライブラリはどのデジタルピンでも動く）。</p></div>
         </div>
+        </details>
       </div>
     </section>
 
@@ -3386,6 +3413,7 @@ function showTab(name){
   document.body.dataset.main = g;      // 操作＝アームとスティック、自動＝アーム＋その画面、ほか＝その画面だけ
   document.body.dataset.sub = name;
   try { localStorage.setItem('armTab', name); } catch(e){}
+  if (name==='wire' && typeof wsShow==='function') wsShow(wsIdx);
   window.dispatchEvent(new Event('resize'));
 }
 function showGroup(g){ showTab(lastPane[g]); }
@@ -3961,9 +3989,10 @@ function wireCount(){
 function wireSetFocus(g){
   const box = $('#wireBox');
   wireFocus = g;
-  box.classList.toggle('focus', !!g);
-  box.querySelectorAll('[data-g]').forEach(el=>el.classList.toggle('on', !!g && el.dataset.g===g));
-  $$('#wireTbl tr[data-g]').forEach(tr=>tr.classList.toggle('on', !!g && tr.dataset.g===g));
+  const list = !g ? [] : Array.isArray(g) ? g : [g];
+  box.classList.toggle('focus', list.length > 0);
+  box.querySelectorAll('[data-g]').forEach(el=>el.classList.toggle('on', list.includes(el.dataset.g)));
+  $$('#wireTbl tr[data-g]').forEach(tr=>tr.classList.toggle('on', list.includes(tr.dataset.g)));
 }
 function wireInit(){
   const box = $('#wireBox'); if (!box || !window.WIRING_SVG) return;
@@ -3992,6 +4021,89 @@ function wireInit(){
   $('#wireReset').onclick = ()=>{ wireDone = {}; wireSave(); $$('#wireTbl input').forEach(i=>{ i.checked=false; i.closest('tr').classList.toggle('done', false); }); wireCount(); };
 }
 wireInit();
+
+// ===== 配線：1つずつつないで、1つずつ試す =====
+const WSTEPS = [
+  { title:'はじめに：Arduino だけ', groups:[], text:'電源は全部ぬく（外部電源も）。何もつながない Arduino を USB でつなぎ、右上の「Arduino を認識する」を押す。', test:'conn' },
+  { title:'サーボ用の電源と GND', groups:['pwr','gnd'], text:'外部電源を電源列 A の ＋ と − へ。Arduino の GND を A の − へ（GND を共通にする線。これが無いとサーボは動かない）。コンデンサは後でよい。長いブレッドボードは ＋ − の列がまん中で切れていることがある。同じ半分に挿す。', test:null },
+  { title:'サーボ J3 ハサミ（D6）', groups:['j3'], text:'まず腕に付けずに、サーボだけでつなぐ。つないだら外部電源を入れて「試す」。', test:'servo', j:3 },
+  { title:'サーボ J0 台座（D9）', groups:['j0'], text:'サーボだけでつなぐ。前のサーボはつないだままでよい。', test:'servo', j:0 },
+  { title:'サーボ J1 根本（D10）', groups:['j1'], text:'サーボだけでつなぐ。', test:'servo', j:1 },
+  { title:'サーボ J2 肘（D11）', groups:['j2'], text:'サーボだけでつなぐ。', test:'servo', j:2 },
+  { title:'左スティック', groups:['st5','stL'], text:'Arduino の 5V と GND を電源列 B へ。左スティックをつなぐ。A の ＋ と B の ＋ はつながない。つないだら、上下左右にいっぱい倒す。', test:'stick', side:0 },
+  { title:'右スティック', groups:['stR'], text:'右スティックをつなぐ。つないだら、上下左右にいっぱい倒す。', test:'stick', side:1 },
+  { title:'できた', groups:[], text:'全部動いた。サーボを腕に取り付けるときも、1つ付けるたびにリモコンモードで動かして確かめる。熱くなるサーボは、どこかに当たっている。すぐ線を抜く。', test:'done' },
+];
+const SERVO_HELP = [
+  '動かない、または熱いときは、すぐ外部電源を切る。',
+  'サーボが熱い・軸が固い → 信号は来ている。腕や部品に当たっていないか。',
+  '冷たくて軸がするっと回る → 信号か電気が来ていない。',
+  '・GND を共通にする線（Arduino の GND → A の −）があるか。',
+  '・茶と赤が、外部電源と同じ半分の ＋ − 列に挿さっているか。',
+  '・橙が、正しいピンに挿さっているか（8 と 7 の間のすき間で数えまちがえやすい）。',
+  '・別のサーボに替えても同じか。',
+];
+let wsIdx = 0; try { wsIdx = Math.max(0, Math.min(WSTEPS.length-1, +localStorage.getItem('armWireStep')||0)); } catch(e){}
+let wsBusy = 0, wsStick = null;
+function wsShow(i){
+  wsIdx = Math.max(0, Math.min(WSTEPS.length-1, i)); try { localStorage.setItem('armWireStep', wsIdx); } catch(e){}
+  wsBusy++; wsStick = null;
+  const st = WSTEPS[wsIdx];
+  $('#wsNum').textContent = `ステップ ${wsIdx+1} / ${WSTEPS.length}`;
+  $('#wsDots').innerHTML = WSTEPS.map((_,k)=>`<i class="${k<wsIdx?'done':k===wsIdx?'now':''}"></i>`).join('');
+  $('#wsTitle').textContent = st.title; $('#wsText').textContent = st.text;
+  const rows = WIRE_ROWS.filter(r=>st.groups.includes(r[0])).flatMap(r=>r[2]);
+  $('#wsList').innerHTML = rows.map(r=>`<li><span class="sw" style="background:${r[3]}"></span>${esc(r[0])} の <b>${esc(r[1])}</b> → <b>${esc(r[2])}</b></li>`).join('');
+  wireSetFocus(st.groups.length ? st.groups : null);
+  $('#wsPrev').disabled = wsIdx===0; $('#wsNext').disabled = wsIdx===WSTEPS.length-1;
+  $('#wsNext').textContent = wsIdx===WSTEPS.length-2 ? '完成へ →' : '次へ →';
+  const T = $('#wsTest');
+  if (st.test==='servo'){
+    T.innerHTML = `<button type="button" class="main" id="wsTry">試す：${NAMES[st.j]}だけ左右に動かす</button><p class="small" id="wsRes"></p>`;
+    $('#wsTry').onclick = ()=>wsServo(st.j);
+  } else if (st.test==='stick'){
+    T.innerHTML = `<p class="small" id="wsRes">${real ? '倒すと、ここに数が出る。' : '先に、右上の「Arduino を認識する」でつなぐ。'}</p><div class="wsMeter" id="wsMeter"></div>`;
+    wsStick = { side: st.side, c: null, seen: [[0,0],[0,0]] };
+  } else if (st.test==='conn'){
+    T.innerHTML = `<p class="small" id="wsRes"></p>`; wsConn();
+  } else if (st.test==='done'){
+    T.innerHTML = `<button type="button" class="main" id="wsGo">リモコンモードへ</button> <button type="button" id="wsAgain">はじめからやり直す</button>`;
+    $('#wsGo').onclick = ()=>showTab('move'); $('#wsAgain').onclick = ()=>wsShow(0);
+  } else T.innerHTML = '<p class="small muted">ここは試す物がない。つないだら「次へ」。</p>';
+}
+function wsConn(){
+  const r = $('#wsRes'); if (!r || WSTEPS[wsIdx].test!=='conn') return;
+  r.innerHTML = real ? '<b class="ok">✓ Arduino を認識した。</b>「次へ」。' : (port ? 'Arduino の返事を待っている…' : 'まだつながっていない。右上の「Arduino を認識する」を押す。プログラムが入っていなければ、黄色い帯で入れる。');
+}
+async function wsServo(j){
+  const my = ++wsBusy, res = $('#wsRes');
+  if (!real){ res.textContent = '先に、右上の「Arduino を認識する」でつなぐ（今は画面の中のアームだけが動く）。'; }
+  humanTouch();
+  const base = clampPose(state.angle.slice());
+  const mid = Math.round((cfg.min[j]+cfg.max[j])/2), sw = Math.min(30, Math.round((cfg.max[j]-cfg.min[j])/2)-5);
+  $('#wsTry').disabled = true; if (real) res.textContent = `${NAMES[j]}を ${mid-sw}° と ${mid+sw}° の間で3回動かす。見ていて。`;
+  for (let k=0;k<6 && my===wsBusy;k++){ const a = base.slice(); a[j] = k%2 ? mid+sw : mid-sw; sendPose(a); await sleep(800); }
+  if (my!==wsBusy) return;
+  const a = base.slice(); a[j] = mid; sendPose(a);
+  $('#wsTry').disabled = false;
+  res.innerHTML = `動いた？ <button type="button" class="main" id="wsYes">動いた</button> <button type="button" id="wsNo">動かない</button>`;
+  $('#wsYes').onclick = ()=>wsShow(wsIdx+1);
+  $('#wsNo').onclick = ()=>{ res.innerHTML = '<b>このステップに原因がある。</b><br>' + SERVO_HELP.map(esc).join('<br>'); };
+}
+setInterval(()=>{
+  if (WSTEPS[wsIdx].test==='conn') wsConn();
+  if (!wsStick || !real || !state.joy) return;
+  const p = [physOf(wsStick.side*2), physOf(wsStick.side*2+1)];
+  if (!wsStick.c) wsStick.c = p.map(k=>state.joy[k]);
+  const v = p.map(k=>state.joy[k]);
+  v.forEach((x,i)=>{ const dv = x - wsStick.c[i]; if (dv > 300) wsStick.seen[i][1] = 1; if (dv < -300) wsStick.seen[i][0] = 1; });
+  const m = $('#wsMeter'), r = $('#wsRes'); if (!m) return;
+  const ok = wsStick.seen.every(s=>s[0]&&s[1]);
+  m.innerHTML = ['左右','上下'].map((n,i)=>`<div>${n}（A${p[i]}）：<b class="mono">${v[i]}</b> ${wsStick.seen[i][0]?'✓':'・'}${wsStick.seen[i][1]?'✓':'・'}</div>`).join('');
+  r.innerHTML = ok ? '<b class="ok">✓ 4方向とも届いた。</b>「次へ」。' : '上下左右に、いっぱいまで倒す（真ん中は 500 くらい、端は 0 か 1000 くらい）。数が 0 付近のまま動かないときは、+5V か GND の線を見る。';
+}, 100);
+$('#wsPrev').onclick = ()=>wsShow(wsIdx-1);
+$('#wsNext').onclick = ()=>wsShow(wsIdx+1);
 $('#wireZoom').onclick = ()=>{ const big = document.body.classList.toggle('wirebig'); $('#wireZoom').textContent = big ? '✕ もどす' : '⤢ 大きく見る'; };
 
 // ===== 3D =====
